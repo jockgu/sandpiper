@@ -4,8 +4,8 @@
 
 #include <atomic>
 #include <optional>
-#include <string>
-#include <vector>
+#include <span>
+#include <string_view>
 
 #include <sendspin/client.h>
 
@@ -20,8 +20,8 @@ public:
     JniPersistenceProvider(const JniPersistenceProvider&) = delete;
     JniPersistenceProvider& operator=(const JniPersistenceProvider&) = delete;
 
-    std::optional<std::vector<uint8_t>> load_blob(const std::string& key) override;
-    bool save_blob(const std::string& key, const uint8_t* data, size_t len) override;
+    std::optional<size_t> read_blob(std::string_view key, std::span<uint8_t> out) override;
+    bool write_blob(std::string_view key, std::span<const uint8_t> data) override;
     [[nodiscard]] bool failed() const { return failed_.load(std::memory_order_acquire); }
 
 private:

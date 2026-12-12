@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include <sendspin/player_role.h>
 
@@ -21,7 +22,8 @@ public:
           stream_observer_(stream_observer),
           stream_observer_context_(stream_observer_context) {}
 
-    size_t on_audio_write(uint8_t* data, size_t length, uint32_t timeout_ms) override;
+    size_t on_audio_output(
+        std::span<const uint8_t> pcm, const AudioFormat& format, uint32_t timeout_ms) override;
     void on_stream_clear() override;
     void on_stream_start() override;
     void on_volume_changed(uint8_t volume) override;

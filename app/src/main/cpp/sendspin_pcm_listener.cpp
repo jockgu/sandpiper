@@ -2,13 +2,18 @@
 
 namespace sendspin {
 
-size_t SendspinPcmListener::on_audio_write(uint8_t* data, const size_t length, uint32_t) {
+size_t SendspinPcmListener::on_audio_output(
+    const std::span<const uint8_t> pcm, const AudioFormat& format, uint32_t) {
     constexpr size_t kBytesPerFrame = PcmRenderFifo::kChannels * sizeof(int16_t);
-    if (length % kBytesPerFrame != 0) return 0;
+    if (format.sample_rate != PcmRenderFifo::kSampleRate ||
+        format.channels != PcmRenderFifo::kChannels || format.bits_per_sample != 16 ||
+        pcm.size() % kBytesPerFrame != 0) {
+        return 0;
+    }
 
-    const auto frames = static_cast<uint32_t>(length / kBytesPerFrame);
-    return static_cast<size_t>(output_.write(reinterpret_cast<const int16_t*>(data), frames)) *
-           kBytesPerFrame;
+    const auto frames = static_cast<uint32_t>(pcm.size() / kBytesPerFrame);
+    return static_cast<size_t>(output_.write(
+               reinterpret_cast<const int16_t*>(pcm.data()), frames)) * kBytesPerFrame;
 }
 
 void SendspinPcmListener::on_stream_clear() {

@@ -13,6 +13,8 @@ public:
     static constexpr uint32_t kChannels = 2;
     static constexpr uint32_t kBlockFrames = 480;
     static constexpr uint32_t kBlockCount = 200;
+    static constexpr uint32_t kCapacityFrames = kBlockFrames * kBlockCount;
+    static constexpr uint32_t kCapacityMs = kCapacityFrames * 1000 / kSampleRate;
 
     struct PullResult {
         uint32_t frames_from_fifo;

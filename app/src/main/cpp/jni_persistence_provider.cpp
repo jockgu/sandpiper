@@ -1,6 +1,7 @@
 #include "jni_persistence_provider.h"
 
 #include <limits>
+#include <string>
 
 namespace sendspin {
 
@@ -53,7 +54,8 @@ void JniPersistenceProvider::record_failure(JNIEnv* env) {
     failed_.store(true, std::memory_order_release);
 }
 
-std::optional<std::vector<uint8_t>> JniPersistenceProvider::load_blob(const std::string& key) {
+std::optional<size_t> JniPersistenceProvider::read_blob(
+    const std::string_view key, const std::span<uint8_t> out) {
     bool attached = false;
     JNIEnv* env = env_for_call(&attached);
     if (env == nullptr || store_ == nullptr || load_blob_ == nullptr) {
@@ -62,7 +64,8 @@ std::optional<std::vector<uint8_t>> JniPersistenceProvider::load_blob(const std:
         return std::nullopt;
     }
 
-    jstring java_key = env->NewStringUTF(key.c_str());
+    const std::string key_string(key);
+    jstring java_key = env->NewStringUTF(key_string.c_str());
     auto bytes = java_key == nullptr
         ? nullptr
         : static_cast<jbyteArray>(env->CallObjectMethod(store_, load_blob_, java_key));
@@ -78,14 +81,13 @@ std::optional<std::vector<uint8_t>> JniPersistenceProvider::load_blob(const std:
     }
 
     const jsize length = env->GetArrayLength(bytes);
-    if (length <= 0) {
+    if (length <= 0 || static_cast<size_t>(length) > out.size()) {
         env->DeleteLocalRef(bytes);
         failed_.store(true, std::memory_order_release);
         release_env(env, attached);
         return std::nullopt;
     }
-    std::vector<uint8_t> result(static_cast<size_t>(length));
-    env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(result.data()));
+    env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(out.data()));
     env->DeleteLocalRef(bytes);
     if (env->ExceptionCheck()) {
         record_failure(env);
@@ -93,21 +95,23 @@ std::optional<std::vector<uint8_t>> JniPersistenceProvider::load_blob(const std:
         return std::nullopt;
     }
     release_env(env, attached);
-    return result;
+    return static_cast<size_t>(length);
 }
 
-bool JniPersistenceProvider::save_blob(const std::string& key, const uint8_t* data, size_t len) {
+bool JniPersistenceProvider::write_blob(
+    const std::string_view key, const std::span<const uint8_t> data) {
     bool attached = false;
     JNIEnv* env = env_for_call(&attached);
-    if (env == nullptr || store_ == nullptr || save_blob_ == nullptr || data == nullptr || len == 0 ||
-        len > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+    if (env == nullptr || store_ == nullptr || save_blob_ == nullptr || data.empty() ||
+        data.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
         failed_.store(true, std::memory_order_release);
         release_env(env, attached);
         return false;
     }
 
-    jstring java_key = env->NewStringUTF(key.c_str());
-    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(len));
+    const std::string key_string(key);
+    jstring java_key = env->NewStringUTF(key_string.c_str());
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(data.size()));
     if (java_key == nullptr || bytes == nullptr) {
         if (java_key != nullptr) env->DeleteLocalRef(java_key);
         if (bytes != nullptr) env->DeleteLocalRef(bytes);
@@ -115,7 +119,8 @@ bool JniPersistenceProvider::save_blob(const std::string& key, const uint8_t* da
         release_env(env, attached);
         return false;
     }
-    env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte*>(data));
+    env->SetByteArrayRegion(
+        bytes, 0, static_cast<jsize>(data.size()), reinterpret_cast<const jbyte*>(data.data()));
     const jboolean saved = env->ExceptionCheck()
         ? JNI_FALSE
         : env->CallBooleanMethod(store_, save_blob_, java_key, bytes);

@@ -29,7 +29,7 @@ Known alpha limitations:
 
 ## Sendspin compatibility
 
-Sandpiper uses `sendspin-cpp` v0.9.5 and requires encrypted Sendspin
+Sandpiper uses `sendspin-cpp` v0.10.0 and requires encrypted Sendspin
 connections (core protocol v1 and `player@v1`). The minimum validated Music
 Assistant version is **2.10.7**. Earlier versions are unverified, and releases
 that only support legacy cleartext Sendspin connections cannot connect. The app

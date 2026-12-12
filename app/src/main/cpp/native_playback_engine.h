@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <sendspin/client.h>
@@ -55,7 +56,7 @@ public:
         State state{State::Stopped};
         uint32_t generation{0};
         uint32_t queued_frames{0};
-        uint32_t fifo_capacity_frames{PcmRenderFifo::kBlockFrames * PcmRenderFifo::kBlockCount};
+        uint32_t fifo_capacity_frames{PcmRenderFifo::kCapacityFrames};
         int64_t output_latency_us{-1};
         uint64_t underruns{0};
         uint64_t output_restarts{0};
@@ -128,18 +129,17 @@ public:
         uint64_t known_revision) const;
     bool is_network_ready() override;
     void on_time_sync_updated(float) override;
-    void on_group_update(const GroupUpdateObject&) override;
-    void on_pairing_started(const std::string& server_id) override;
-    void on_pairing_succeeded(const std::string& server_id) override;
-    void on_pairing_failed(const std::string& server_id, SendspinPairAbortReason reason) override;
-    void on_trust_changed(ConnectionTrust trust) override;
-    void on_display_pairing_code(const std::string& code, SendspinPairingCodeFormat format) override;
+    void on_group_state(const GroupState&) override;
+    void on_pairing_attempt(std::string_view server_id) override;
+    void on_paired(std::string_view server_id) override;
+    void on_pairing_aborted(std::string_view server_id, SendspinPairAbortReason reason) override;
+    void on_pairing_code(std::string_view code, SendspinPairingCodeFormat format) override;
     void on_clear_pairing_code() override;
     void on_open_pairing_window() override;
     void on_close_pairing_window() override;
     void on_controller_state(const ServerStateControllerObject& state) override;
     void on_controller_state_clear() override;
-    void on_metadata(const ServerMetadataStateObject& metadata) override;
+    void on_track_metadata(const TrackMetadata& metadata) override;
     void on_metadata_clear() override;
     void on_image_decode(uint8_t slot, const uint8_t* data, size_t length,
                          SendspinImageFormat format) override;
@@ -158,6 +158,7 @@ private:
     void record_reconnect_attempt();
     void record_reconnect_completion();
     void drain_playback_feedback();
+    void refresh_pairing_state();
     void run();
     [[nodiscard]] bool controller_command_supported_locked(SendspinControllerCommand command) const;
 

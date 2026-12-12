@@ -24,9 +24,12 @@ PlayerRoleConfig player_config() {
         {SendspinCodecFormat::FLAC, PcmRenderFifo::kChannels, PcmRenderFifo::kSampleRate, 16},
         {SendspinCodecFormat::PCM, PcmRenderFifo::kChannels, PcmRenderFifo::kSampleRate, 16},
     };
-    // Internet radio is inherently bursty. Keep one second queued at the server so brief
-    // delivery gaps cannot drain the local PCM timeline; retain a modest scheduling lead.
-    config.required_lead_time_ms = 250;
+    // v0.10 timestamped stream clears cannot recall audio already accepted by the output. Report
+    // enough lead to cover the full render FIFO plus a reserve for Oboe/device output buffering.
+    // Internet radio remains protected by the separate one-second server-side jitter buffer.
+    constexpr uint16_t kPlatformOutputReserveMs = 500;
+    config.required_lead_time_ms = static_cast<uint16_t>(
+        PcmRenderFifo::kCapacityMs + kPlatformOutputReserveMs);
     config.min_buffer_ms = 1000;
     return config;
 }
@@ -215,6 +218,7 @@ bool NativePlaybackEngine::is_network_ready() {
     return network_available_.load(std::memory_order_acquire);
 }
 void NativePlaybackEngine::on_time_sync_updated(const float error) {
+    refresh_pairing_state();
     recovery_state_.synchronising();
     recovery_state_.ready();
     reconnect_policy_.record_convergence();
@@ -234,10 +238,10 @@ void NativePlaybackEngine::on_time_sync_updated(const float error) {
     }
     publish_state();
 }
-void NativePlaybackEngine::on_group_update(const GroupUpdateObject&) {
-    const auto& group = client_.get_group_state();
+void NativePlaybackEngine::on_group_state(const GroupState&) {
+    const auto group = client_.group_state();
     NowPlayingState::Group snapshot;
-    snapshot.name = group.group_name;
+    if (group.group_name.has_value()) snapshot.name = std::string(*group.group_name);
     if (group.playback_state.has_value()) {
         snapshot.playback_state = *group.playback_state == SendspinPlaybackState::PLAYING
             ? NowPlayingState::GroupPlaybackState::Playing
@@ -245,7 +249,7 @@ void NativePlaybackEngine::on_group_update(const GroupUpdateObject&) {
     }
     now_playing_.update_group(recovery_state_.recovery_generation(), std::move(snapshot));
 }
-void NativePlaybackEngine::on_pairing_started(const std::string&) {
+void NativePlaybackEngine::on_pairing_attempt(std::string_view) {
     std::lock_guard lock(pairing_ui_mutex_);
     ++pairing_ui_.revision;
     pairing_ui_.code.clear();
@@ -254,7 +258,7 @@ void NativePlaybackEngine::on_pairing_started(const std::string&) {
     pairing_ui_.last_pairing_failed = false;
     pairing_ui_.last_pairing_failure_reason = -1;
 }
-void NativePlaybackEngine::on_pairing_succeeded(const std::string&) {
+void NativePlaybackEngine::on_paired(std::string_view) {
     std::lock_guard lock(pairing_ui_mutex_);
     ++pairing_ui_.revision;
     pairing_ui_.code.clear();
@@ -262,9 +266,11 @@ void NativePlaybackEngine::on_pairing_succeeded(const std::string&) {
     pairing_ui_.pairing_window_open = false;
     pairing_ui_.last_pairing_failed = false;
     pairing_ui_.last_pairing_failure_reason = -1;
+    pairing_ui_.server_trust_known = true;
+    pairing_ui_.server_paired = true;
 }
-void NativePlaybackEngine::on_pairing_failed(
-    const std::string&, const SendspinPairAbortReason reason) {
+void NativePlaybackEngine::on_pairing_aborted(
+    std::string_view, const SendspinPairAbortReason reason) {
     std::lock_guard lock(pairing_ui_mutex_);
     ++pairing_ui_.revision;
     pairing_ui_.code.clear();
@@ -272,18 +278,16 @@ void NativePlaybackEngine::on_pairing_failed(
     pairing_ui_.pairing_window_open = false;
     pairing_ui_.last_pairing_failed = true;
     pairing_ui_.last_pairing_failure_reason = static_cast<int32_t>(reason);
-}
-void NativePlaybackEngine::on_trust_changed(const ConnectionTrust trust) {
-    std::lock_guard lock(pairing_ui_mutex_);
-    ++pairing_ui_.revision;
     pairing_ui_.server_trust_known = true;
-    pairing_ui_.server_paired = trust == ConnectionTrust::USER;
+    pairing_ui_.server_paired = client_.is_paired();
 }
-void NativePlaybackEngine::on_display_pairing_code(
-    const std::string& code, const SendspinPairingCodeFormat format) {
+void NativePlaybackEngine::on_pairing_code(
+    const std::string_view code, const SendspinPairingCodeFormat format) {
     std::lock_guard lock(pairing_ui_mutex_);
     ++pairing_ui_.revision;
-    pairing_ui_.code = format == SendspinPairingCodeFormat::DIGITS ? code : std::string{};
+    pairing_ui_.code = format == SendspinPairingCodeFormat::DIGITS
+        ? std::string(code)
+        : std::string{};
 }
 void NativePlaybackEngine::on_clear_pairing_code() {
     std::lock_guard lock(pairing_ui_mutex_);
@@ -320,12 +324,14 @@ void NativePlaybackEngine::on_controller_state_clear() {
     controller_capabilities_.pause = false;
     controller_capabilities_.stop = false;
 }
-void NativePlaybackEngine::on_metadata(const ServerMetadataStateObject& metadata) {
+void NativePlaybackEngine::on_track_metadata(const TrackMetadata& metadata) {
     NowPlayingState::Metadata snapshot;
-    snapshot.title = metadata.title;
-    snapshot.artist = metadata.artist;
-    snapshot.album_artist = metadata.album_artist;
-    snapshot.album = metadata.album;
+    if (metadata.title.has_value()) snapshot.title = std::string(*metadata.title);
+    if (metadata.artist.has_value()) snapshot.artist = std::string(*metadata.artist);
+    if (metadata.album_artist.has_value()) {
+        snapshot.album_artist = std::string(*metadata.album_artist);
+    }
+    if (metadata.album.has_value()) snapshot.album = std::string(*metadata.album);
     if (metadata.progress.has_value()) {
         snapshot.progress = NowPlayingState::Progress{
             .reported_position_ms = metadata.progress->track_progress,
@@ -334,6 +340,14 @@ void NativePlaybackEngine::on_metadata(const ServerMetadataStateObject& metadata
         };
     }
     now_playing_.update_metadata(recovery_state_.recovery_generation(), std::move(snapshot));
+}
+void NativePlaybackEngine::refresh_pairing_state() {
+    const bool paired = client_.is_paired();
+    std::lock_guard lock(pairing_ui_mutex_);
+    if (pairing_ui_.server_trust_known && pairing_ui_.server_paired == paired) return;
+    ++pairing_ui_.revision;
+    pairing_ui_.server_trust_known = true;
+    pairing_ui_.server_paired = paired;
 }
 void NativePlaybackEngine::on_metadata_clear() {
     now_playing_.clear_metadata(recovery_state_.recovery_generation());
